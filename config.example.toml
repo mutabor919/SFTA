@@ -1,0 +1,11 @@
+[ssh]
+host = "192.0.2.10"
+port = 22
+username = "example"
+private_key = '~/.ssh/example_ed25519'
+known_hosts = '~/.ssh/known_hosts'
+
+# Время ожидания в секундах
+connect_timeout = 10
+banner_timeout = 10
+auth_timeout = 15

@@ -1,0 +1,77 @@
+# Локальные инструкции для ИИ
+/AGENTS.md
+/AGENTS_Development.md
+AGENTS*.md
+.codex/
+/prompts/
+
+# Локальная документация, сценарии и материалы испытаний
+/docs/
+/scripts/
+/tests/
+/samples/
+/test-data/
+/test_data/
+/sample.*
+/received.*
+/received-*
+*.docx
+*.pdf
+*.pptx
+
+# PyCharm
+/.idea/
+/.vscode/
+/.cache/
+*.iml
+
+# Виртуальные окружения и кеши Python
+/.venv/
+/venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Закрытые ключи, локальные файлы SSH и хранилища ключей
+.ssh/
+keys/
+id_*
+*.pub
+sfta_ed25519
+ssh_host_*_key
+known_hosts
+known_hosts.old
+*.key
+*.pem
+*.ppk
+*.p12
+*.pfx
+
+# Локальная конфигурация
+.env
+.env.*
+config.toml
+config.local.*
+*.local.toml
+*.local.ini
+*.local.json
+*.local.yaml
+*.local.yml
+
+# Журналы и временные файлы
+logs/
+*.log
+*.log.*
+tmp/
+temp/
+*.tmp
+*.temp
+*.part
+*.part/
+*.bak
+*.swp
+*~
+Thumbs.db
+Desktop.ini
