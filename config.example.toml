@@ -2,6 +2,9 @@
 host = "192.0.2.10"
 port = 22
 username = "example"
+# Независимый выбор для каждой стороны: "ed25519" или "rsa" (от 2048 бит).
+client_key_type = "ed25519"
+host_key_type = "ed25519"
 private_key = '~/.ssh/example_ed25519'
 known_hosts = '~/.ssh/known_hosts'
 

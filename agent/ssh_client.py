@@ -2,17 +2,22 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from struct import error as StructError
 
 import paramiko
 from paramiko.hostkeys import InvalidHostKey
 
 from .config import SSHConfig
-from .credentials import load_key
+from .credentials import MIN_RSA_BITS, load_key
 from .journal import logger
 
 CIPHER = "aes256-gcm@openssh.com"
-HOST_KEY = "ssh-ed25519"
+KEY_FORMAT = {"ed25519": "ssh-ed25519", "rsa": "ssh-rsa"}
+SIGNATURES = {
+    "ed25519": ("ssh-ed25519",),
+    "rsa": ("rsa-sha2-512", "rsa-sha2-256"),
+}
 ECDH = ("ecdh-sha2-nistp256", "ecdh-sha2-nistp384", "ecdh-sha2-nistp521")
 
 
@@ -20,7 +25,13 @@ class TrustError(Exception):
     """Нет пригодной записи доверия для сервера."""
 
 
-def _load_trust(client: paramiko.SSHClient, config: SSHConfig) -> None:
+def _describe(key: paramiko.PKey) -> str:
+    if isinstance(key, paramiko.RSAKey):
+        return f"RSA ({key.get_bits()} бит)"
+    return "Ed25519"
+
+
+def _load_trust(client: paramiko.SSHClient, config: SSHConfig) -> paramiko.PKey:
     client.set_missing_host_key_policy(paramiko.RejectPolicy())
     try:
         client.load_host_keys(str(config.known_hosts))
@@ -38,23 +49,47 @@ def _load_trust(client: paramiko.SSHClient, config: SSHConfig) -> None:
     ) as exc:
         raise TrustError("Повреждён файл known_hosts.") from exc
 
-    if not trusted or HOST_KEY not in trusted:
-        raise TrustError("В known_hosts нет доверенного ключа Ed25519 для этого узла.")
+    key_format = KEY_FORMAT[config.host_key_type]
+    if not trusted or key_format not in trusted:
+        raise TrustError(f"В known_hosts нет ключа {key_format} для этого узла и порта.")
 
-    # SSHClient ставит первый известный тип ключа в начало списка при connect.
-    # Оставляем в памяти этого клиента только разрешённую запись стенда.
-    key = trusted[HOST_KEY]
+    key = trusted[key_format]
+    if isinstance(key, paramiko.RSAKey) and key.get_bits() < MIN_RSA_BITS:
+        raise TrustError(f"Ключ RSA сервера должен иметь не менее {MIN_RSA_BITS} бит.")
+
+    # SSHClient отдаёт приоритет первой записи. Оставляем в памяти только выбранную.
     keys.clear()
-    keys.add(config.host_key_name, HOST_KEY, key)
+    keys.add(config.host_key_name, key_format, key)
+    return key
 
 
-def _transport(sock, **kwargs) -> paramiko.Transport:
-    transport = paramiko.Transport(sock, **kwargs)
+class _Transport(paramiko.Transport):
+    def __init__(self, sock, config: SSHConfig, **kwargs):
+        self.host_signatures = SIGNATURES[config.host_key_type]
+        self.client_signatures = SIGNATURES[config.client_key_type]
+        super().__init__(sock, **kwargs)
+
+    @property
+    def preferred_keys(self) -> tuple[str, ...]:
+        # Paramiko 5.1.0 автоматически дописывает сертификаты после фильтрации
+        # disabled_algorithms. Разрешаем только явно заданные обычные ключи.
+        return tuple(k for k in super().preferred_keys if k in self.host_signatures)
+
+    @property
+    def preferred_pubkeys(self) -> tuple[str, ...]:
+        # Подписи клиента согласуются отдельно от подписи хоста.
+        return tuple(k for k in super().preferred_pubkeys if k in self.client_signatures)
+
+
+def _transport(sock, *, config: SSHConfig, **kwargs) -> paramiko.Transport:
+    transport = _Transport(sock, config, **kwargs)
     try:
         options = transport.get_security_options()
         options.ciphers = (CIPHER,)
         options.kex = ECDH
-        options.key_types = (HOST_KEY,)
+        options.key_types = transport.host_signatures
+        if not transport.preferred_keys or not transport.preferred_pubkeys:
+            raise ValueError("Нет разрешённых алгоритмов подписи.")
     except ValueError as exc:
         transport.close()
         raise paramiko.SSHException("Недоступен требуемый алгоритм SSH.") from exc
@@ -65,37 +100,45 @@ class _KeyOnly(paramiko.AuthStrategy):
     """SSHClient вызывает стратегию лишь после сверки ключа хоста."""
 
     def __init__(
-        self, username: str, key: paramiko.Ed25519Key, report: Callable[[str], None]
+        self,
+        config: SSHConfig,
+        key: paramiko.PKey,
+        trusted: paramiko.PKey,
+        report: Callable[[str], None],
     ):
         super().__init__(ssh_config=None)
-        self.username = username
+        self.config = config
         self.key = key
+        self.trusted = trusted
         self.report = report
+
+    def _info(self, message: str) -> None:
+        logger.info(message)
+        self.report(message)
 
     def authenticate(self, transport: paramiko.Transport) -> None:
         host_key = transport.get_remote_server_key()
-        if host_key.get_name() != HOST_KEY:
-            raise TrustError("Недопустимый тип ключа сервера.")
-        verified = (
-            f"Сервер проверен по known_hosts: {host_key.get_name()} "
-            f"{host_key.fingerprint}"
+        if host_key != self.trusted:
+            raise TrustError("Ключ сервера не совпадает с записью known_hosts.")
+        if transport.host_key_type not in SIGNATURES[self.config.host_key_type]:
+            raise paramiko.SSHException("Недопустимый алгоритм ключа сервера.")
+        self._info(
+            f"Сервер проверен по known_hosts: {_describe(host_key)}, "
+            f"{host_key.fingerprint}."
         )
-        logger.info(verified)
-        self.report(verified)
+        self._info(f"Согласованный алгоритм ключа сервера: {transport.host_key_type}.")
         outgoing = transport.local_cipher
         incoming = transport.remote_cipher
         if outgoing != CIPHER or incoming != CIPHER:
             raise paramiko.SSHException("Недопустимый шифр транспорта.")
-        logger.info(
-            "Шифр к серверу: %s. От сервера: %s. Целостность: GCM (AEAD). "
-            "Точный вариант KEX недоступен через API.",
-            outgoing, incoming,
+        self._info(f"Шифр к серверу: {outgoing}. От сервера: {incoming}.")
+        self._info("Целостность трафика: GCM (AEAD).")
+        self._info("Разрешён только ECDH (NIST P-256, P-384, P-521).")
+        self._info(
+            f"Ключ клиента: {_describe(self.key)}. Разрешённые подписи: "
+            f"{', '.join(transport.preferred_pubkeys)}."
         )
-        self.report(f"Шифр к серверу: {outgoing}. От сервера: {incoming}.")
-        self.report("Целостность трафика: GCM (AEAD).")
-        self.report("Разрешён только ECDH. Точный вариант KEX недоступен через API.")
-        self.report("Аутентификация клиентским ключом Ed25519…")
-        remaining = transport.auth_publickey(self.username, self.key)
+        remaining = transport.auth_publickey(self.config.username, self.key)
         if remaining:
             raise paramiko.ssh_exception.PartialAuthentication(remaining)
 
@@ -106,8 +149,8 @@ def ssh_session(
 ) -> Iterator[paramiko.SSHClient]:
     client = paramiko.SSHClient()
     try:
-        _load_trust(client, config)
-        key = load_key(config.private_key)
+        trusted = _load_trust(client, config)
+        key = load_key(config.private_key, config.client_key_type)
         logger.info("Начало SSH-подключения к %s:%d.", config.host, config.port)
         report(f"Подключение к {config.host}:{config.port}…")
         client.connect(
@@ -117,13 +160,14 @@ def ssh_session(
             banner_timeout=config.banner_timeout,
             auth_timeout=config.auth_timeout,
             channel_timeout=config.connect_timeout,
-            transport_factory=_transport,
-            auth_strategy=_KeyOnly(config.username, key, report),
+            disabled_algorithms={"keys": ("ssh-rsa",), "pubkeys": ("ssh-rsa",)},
+            transport_factory=partial(_transport, config=config),
+            auth_strategy=_KeyOnly(config, key, trusted, report),
         )
         transport = client.get_transport()
         if transport is None or not transport.is_authenticated():
             raise paramiko.AuthenticationException("Incomplete authentication")
-        authenticated = f"Аутентификация успешна. Подпись клиента: {key.get_name()}."
+        authenticated = "Аутентификация клиента по ключу успешна."
         logger.info(authenticated)
         report(authenticated)
         yield client

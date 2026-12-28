@@ -6,6 +6,7 @@ AGENTS*.md
 /prompts/
 
 # Локальная документация, сценарии и материалы испытаний
+/demo/
 /docs/
 /scripts/
 /tests/
