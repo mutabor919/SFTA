@@ -3,7 +3,7 @@
 import ipaddress
 import re
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import MISSING, dataclass, fields
 from pathlib import Path
 
 
@@ -21,6 +21,8 @@ class SSHConfig:
     connect_timeout: float
     banner_timeout: float
     auth_timeout: float
+    client_key_type: str = "ed25519"
+    host_key_type: str = "ed25519"
 
     @property
     def host_key_name(self) -> str:
@@ -67,12 +69,17 @@ def load_config(path: Path) -> SSHConfig:
     options = data.get("ssh")
     if set(data) != {"ssh"} or not isinstance(options, dict):
         raise ConfigError("Ожидается единственная секция [ssh].")
-    required = {field.name for field in fields(SSHConfig)}
+    allowed = {field.name for field in fields(SSHConfig)}
+    required = {field.name for field in fields(SSHConfig) if field.default is MISSING}
     missing = required.difference(options)
     if missing:
         raise ConfigError("Отсутствуют поля: " + ", ".join(sorted(missing)))
-    if set(options) - required:
+    if set(options) - allowed:
         raise ConfigError("Лишние поля в [ssh]. Сверьтесь с config.example.toml.")
+
+    for name in ("client_key_type", "host_key_type"):
+        if name in options and options[name] not in ("ed25519", "rsa"):
+            raise ConfigError(f"Поле {name} должно быть ed25519 или rsa.")
 
     port = options["port"]
     if type(port) is not int or not 1 <= port <= 65535:
@@ -93,4 +100,6 @@ def load_config(path: Path) -> SSHConfig:
         connect_timeout=_timeout(options, "connect_timeout"),
         banner_timeout=_timeout(options, "banner_timeout"),
         auth_timeout=_timeout(options, "auth_timeout"),
+        client_key_type=options.get("client_key_type", SSHConfig.client_key_type),
+        host_key_type=options.get("host_key_type", SSHConfig.host_key_type),
     )
