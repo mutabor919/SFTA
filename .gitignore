@@ -1,18 +1,3 @@
-# Локальная документация, сценарии и материалы испытаний
-/demo/
-/docs/
-/scripts/
-/tests/
-/samples/
-/test-data/
-/test_data/
-/sample.*
-/received.*
-/received-*
-*.docx
-*.pdf
-*.pptx
-
 # PyCharm
 /.idea/
 /.vscode/
